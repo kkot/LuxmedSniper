@@ -7,7 +7,7 @@ from pathlib import Path
 import boto3
 from botocore.exceptions import ClientError
 
-from luxmed_sniper import FailureAlerts, LuxMedSniper, setup_logging, work
+from luxmed_sniper import DailySummary, FailureAlerts, LuxMedSniper, setup_logging, work
 
 # Configure logging
 logger = logging.getLogger()
@@ -17,9 +17,10 @@ s3 = boto3.client("s3")
 
 
 def _state_files(config_files):
-    """Files that must survive between invocations: the sent-notifications DB and the failure alert marker."""
+    """Files that must survive between invocations: the sent-notifications DB, the failure alert marker
+    and the daily summary stats."""
     notifydb = Path(LuxMedSniper._load_configuration(config_files)["misc"]["notifydb"])
-    return [notifydb, notifydb.with_name(FailureAlerts.MARKER_NAME)]
+    return [notifydb, notifydb.with_name(FailureAlerts.MARKER_NAME), notifydb.with_name(DailySummary.STATS_NAME)]
 
 
 def _download_state(bucket, files):

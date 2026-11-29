@@ -80,6 +80,28 @@ class Appointment:
     service_id: int
 
 
+@dataclass
+class LocatorResult:
+    """What one doctor locator saw in a single run."""
+    filters: str = ""
+    ok: bool = True
+    slots: int = 0  # all slots in the lookup window
+    matching: int = 0  # slots passing preferred_hours / exclude_keywords
+    notified: int = 0  # new notifications sent
+    earliest: str | None = None  # earliest slot (any), ISO format
+    earliest_where: str | None = None
+
+
+def _describe_filters(doctor_locator: "DoctorLocator") -> str:
+    parts = []
+    if doctor_locator.preferred_hours is not None:
+        start, end = doctor_locator.preferred_hours
+        parts.append(f"{start}:00-{end}:59")
+    if doctor_locator.exclude_keywords:
+        parts.append("without " + ", ".join(doctor_locator.exclude_keywords))
+    return "; ".join(parts)
+
+
 class Luxmed(BaseModel):
     password: str
     login: str | None = None
@@ -301,22 +323,6 @@ class LuxMedSniper:
                     tzinfo=ZoneInfo("Europe/Warsaw"),
                 )
 
-                # Filter by preferred hours if specified
-                preferred_hours = doctor_locator_id.preferred_hours
-                if preferred_hours is not None:
-                    hour = appointment_date.hour
-                    if hour < preferred_hours[0] or hour > preferred_hours[1]:
-                        continue
-
-                # Create strings for filtering
-                doctor_name = f'{doctor["academicTitle"]} {doctor["firstName"]} {doctor["lastName"]}'.lower()
-                clinic_name = term['clinic'].lower()
-
-                # Exclude appointments if any keyword matches in clinic or doctor name
-                if any(keyword.lower() in clinic_name or keyword.lower() in doctor_name
-                       for keyword in doctor_locator_id.exclude_keywords):
-                    continue
-
                 appointments.append(
                     Appointment(
                         appointment_date,
@@ -328,7 +334,24 @@ class LuxMedSniper:
                 )
         return appointments
 
+    @staticmethod
+    def _matches_preferences(doctor_locator: DoctorLocator, appointment: Appointment) -> bool:
+        preferred_hours = doctor_locator.preferred_hours
+        if preferred_hours is not None:
+            hour = appointment.AppointmentDate.hour
+            if hour < preferred_hours[0] or hour > preferred_hours[1]:
+                return False
+
+        # Exclude appointments if any keyword matches in clinic or doctor name
+        clinic_name = appointment.ClinicPublicName.lower()
+        doctor_name = appointment.DoctorName.lower()
+        return not any(
+            keyword.lower() in clinic_name or keyword.lower() in doctor_name
+            for keyword in doctor_locator.exclude_keywords
+        )
+
     def _get_appointments_new_portal(self, doctor_locator: DoctorLocator) -> list[Appointment]:
+        """All slots in the lookup window, before preferred_hours/exclude_keywords filtering."""
         logger.info(f"Get appointments for: {doctor_locator}")
 
         lookup_days = self.config["luxmedsniper"]["lookup_time_days"]
@@ -435,9 +458,11 @@ class LuxMedSniper:
         if errors:
             raise RuntimeError(f"Sending notification failed: {'; '.join(errors)}")
 
-    def check(self) -> list[str]:
-        """Look for appointments, returning descriptions of the doctor locators that failed."""
+    def check(self) -> tuple[list[str], dict[str, "LocatorResult"]]:
+        """Look for appointments, returning descriptions of the doctor locators that failed
+        and per-locator results of this run (for the daily summary)."""
         failures: list[str] = []
+        results: dict[str, LocatorResult] = {}
         doctor_locator_dict: dict[str, Any]
         for doctor_locator_dict in self.config["luxmedsniper"]["doctor_locators"]:
             doctor_locator = DoctorLocator.model_validate(
@@ -448,10 +473,18 @@ class LuxMedSniper:
             if not doctor_locator.enabled:
                 logger.info(f"Appointments skipping: {doctor_locator.name}, disabled")
                 continue
+            result = results[doctor_locator.name] = LocatorResult(filters=_describe_filters(doctor_locator))
             try:
-                appointments = self._get_appointments_new_portal(doctor_locator)
+                slots = self._get_appointments_new_portal(doctor_locator)
+                appointments = [a for a in slots if self._matches_preferences(doctor_locator, a)]
+                result.slots = len(slots)
+                result.matching = len(appointments)
+                if slots:
+                    earliest = min(slots, key=lambda a: a.AppointmentDate)
+                    result.earliest = earliest.AppointmentDate.isoformat()
+                    result.earliest_where = f"{earliest.ClinicPublicName} - {earliest.DoctorName}"
                 if not appointments:
-                    logger.info(f"No appointments found for: {doctor_locator.name}")
+                    logger.info(f"No matching appointments for: {doctor_locator.name} ({len(slots)} slots outside filters)")
                     continue
                 for appointment in appointments:
                     logger.info(
@@ -463,6 +496,7 @@ class LuxMedSniper:
                     if not self._is_already_known(appointment):
                         self._send_notification(doctor_locator, appointment)
                         self._add_to_database(appointment)
+                        result.notified += 1
                         logger.info(
                             "Notification sent for: {app_name}! {AppointmentDate} at {ClinicPublicName} - {DoctorName}".format(
                                 **appointment.__dict__,
@@ -474,7 +508,8 @@ class LuxMedSniper:
             except Exception as e:
                 logger.exception(f"Looking for appointments for {doctor_locator} failed, reason: {e}")
                 failures.append(f"{doctor_locator.name}: {type(e).__name__}: {e}")
-        return failures
+                result.ok = False
+        return failures, results
 
     def get_cities(self) -> list[dict]:
         response = self.session.get(
@@ -507,12 +542,13 @@ class LuxmedSniperError(Exception):
     pass
 
 
-def send_pushover(api_token: str, user_key: str, title: str, message: str) -> None:
+def send_pushover(api_token: str, user_key: str, title: str, message: str, priority: int = 0) -> None:
     data = {
         "token": api_token,
         "user": user_key,
         "message": message,
         "title": title,
+        "priority": priority,
     }
     response = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=10)
     if response.status_code != requests.codes["ok"]:
@@ -548,6 +584,105 @@ class FailureAlerts:
         if self.marker.exists():
             self._send("LuxmedSniper recovered", "Working again")
             self.marker.unlink()
+
+
+class DailySummary:
+    """A quiet Pushover message once a day (first run after `daily_summary_hour`, Warsaw time) proving the
+    sniper is alive: how many runs and failures, and what each doctor locator saw. If it stops arriving,
+    the sniper isn't running. Counters live in a JSON file next to notifydb, so they survive Lambda invocations."""
+
+    STATS_NAME = "luxmed-daily-stats.json"
+    TZ = ZoneInfo("Europe/Warsaw")
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.hour = config["luxmedsniper"].get("daily_summary_hour", 8)
+        self.enabled = self.hour is not None and "pushover" in config["luxmedsniper"]["notification_provider"]
+        self.pushover = config.get("pushover", {})
+        self.path = Path(config["misc"]["notifydb"]).with_name(self.STATS_NAME)
+
+    def _new_period(self, now: datetime.datetime, last_sent: str | None) -> dict[str, Any]:
+        return {"period_start": now.isoformat(), "last_sent": last_sent, "runs": 0, "failed_runs": 0, "locators": {}}
+
+    def _load(self, now: datetime.datetime) -> dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = None
+        except (OSError, ValueError):
+            logger.exception("Daily stats file unreadable, starting over")
+            data = None
+        if isinstance(data, dict) and {"period_start", "last_sent", "runs", "failed_runs", "locators"} <= data.keys():
+            return data
+        # Fresh start: the first summary goes out at the next send hour, not right away
+        return self._new_period(now, now.date().isoformat() if now.hour >= self.hour else None)
+
+    @staticmethod
+    def _fmt(dt: datetime.datetime) -> str:
+        return f"{dt:%a} {dt.day} {dt:%b %H:%M}"
+
+    def _message(self, data: dict[str, Any]) -> tuple[str, str]:
+        runs, failed = data["runs"], data["failed_runs"]
+        title = "LuxmedSniper: OK" if failed == 0 else f"LuxmedSniper: {failed}/{runs} runs failed"
+        since = datetime.datetime.fromisoformat(data["period_start"]).astimezone(self.TZ)
+        lines = [f"Since {self._fmt(since)}: {runs} runs, {failed} failed"]
+        for name, loc in data["locators"].items():
+            lines.append("")
+            lines.append(f"{name} [{loc['filters']}]" if loc.get("filters") else name)
+            lines.append(f"• new notifications: {loc['notified']}")
+            if loc["failed"]:
+                lines.append(f"• failed checks: {loc['failed']}/{loc['checks']}")
+            last = loc.get("last")
+            if last is None:
+                lines.append("• no successful check")
+                continue
+            lines.append(f"• last check: {last['slots']} slots, {last['matching']} matching")
+            if last["earliest"]:
+                earliest = datetime.datetime.fromisoformat(last["earliest"]).astimezone(self.TZ)
+                lines.append(f"• earliest: {self._fmt(earliest)}, {last['earliest_where']}")
+        return title, "\n".join(lines)
+
+    def _send(self, data: dict[str, Any]) -> bool:
+        title, message = self._message(data)
+        try:
+            # Priority -1: shows up in the list without sound or vibration
+            send_pushover(self.pushover["api_token"], self.pushover["user_key"], title, message[:1000], priority=-1)
+        except Exception as e:
+            logger.exception(f"Sending daily summary failed, reason: {e}")
+            return False
+        logger.info(f"Daily summary sent: {title}")
+        return True
+
+    def record(self, failed: bool, results: dict[str, LocatorResult]) -> None:
+        """Add this run to the stats and send the summary when it's due. Never raises: stats must not break a run."""
+        if not self.enabled:
+            return
+        try:
+            now = datetime.datetime.now(self.TZ)
+            data = self._load(now)
+            data["runs"] += 1
+            data["failed_runs"] += int(failed)
+            for name, result in results.items():
+                loc = data["locators"].setdefault(name, {"checks": 0, "failed": 0, "notified": 0})
+                loc["checks"] += 1
+                loc["failed"] += int(not result.ok)
+                loc["notified"] += result.notified
+                loc["filters"] = result.filters
+                if result.ok:
+                    loc["last"] = {
+                        "slots": result.slots,
+                        "matching": result.matching,
+                        "earliest": result.earliest,
+                        "earliest_where": result.earliest_where,
+                    }
+
+            today = now.date().isoformat()
+            # Only start a new period once the summary actually went out, so a Pushover outage retries next run
+            if now.hour >= self.hour and data["last_sent"] != today and self._send(data):
+                data = self._new_period(now, today)
+
+            self.path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception as e:
+            logger.exception(f"Updating daily summary failed, reason: {e}")
 
 
 def setup_logging() -> None:
@@ -625,14 +760,17 @@ def dump_current_ids(config, city_wildcard: str | None, dump_ids_doctors: bool) 
 
 def work(config: list[str]) -> None:
     try:
-        alerts = FailureAlerts(LuxMedSniper._load_configuration(config))
+        loaded_config = LuxMedSniper._load_configuration(config)
+        alerts = FailureAlerts(loaded_config)
+        summary = DailySummary(loaded_config)
     except Exception as e:
         logger.exception(f"Loading configuration failed, reason: {e}")
         return
 
     # Catch everything so a single failed run doesn't stop the schedule loop
+    results: dict[str, LocatorResult] = {}
     try:
-        failures = LuxMedSniper(config).check()
+        failures, results = LuxMedSniper(config).check()
     except Exception as e:
         logger.exception(e)
         failures = [f"{type(e).__name__}: {e}"]
@@ -641,6 +779,7 @@ def work(config: list[str]) -> None:
         alerts.failure("\n".join(failures))
     else:
         alerts.success()
+    summary.record(bool(failures), results)
 
 
 if __name__ == "__main__":

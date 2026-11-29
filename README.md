@@ -36,6 +36,10 @@ misc:
 
 With pushover enabled you also get one alert when runs start failing (e.g. login errors) and one when they recover.
 
+You also get a quiet daily summary (first run after `daily_summary_hour`, default 8, Warsaw time) showing how many runs and
+failures there were and, for each doctor locator, how many slots the last check saw, how many matched your filters, and the earliest one.
+If it stops arriving, the sniper isn't running. Set `daily_summary_hour: null` to turn it off.
+
 2) Run it
 ```
 nohup python3 luxmed_sniper.py -c /path/to/luxmed_john.yml &

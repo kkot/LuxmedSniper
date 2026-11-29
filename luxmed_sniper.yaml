@@ -3,13 +3,28 @@ luxmedsniper:
   # You can get those ids by reading form data sent to https://portalpacjenta.luxmed.pl/PatientPortal/Reservations/Reservation/PartialSearch
   # on https://portalpacjenta.luxmed.pl/PatientPortal/Reservations/Reservation/Search by Chrome dev tools
   doctor_locators:
-    - id: 17*13738*-1*-1
-      name: Internista NFZ telefoniczna
+    # - id: 17*13738*-1*-1
+    #   name: Internista NFZ telefoniczna
+    #   enabled: False
+    # - id: 17*9242*-1*-1
+    #   name: Internista NFZ
+    #   enabled: False
+    # - id: 17*5817*-1*-1
+    #   name: Dermatolog
+    #   enabled: False
+    # - id: 17*9157*-1*-1
+    #   name: Psychiatra (wizyta pierwszorazowa)
+    #   enabled: True
+    # - id: 17*4436*-1*-1
+    #   name: Ortopeda
+    #   enabled: True
+    #   exclude_keywords: ["Gliwice"]
+    - id: 17*4367*-1*-1
+      name: USG jamy brzusznej (rano, na czczo)
       enabled: True
-    - id: 17*9242*-1*-1
-      name: Internista NFZ
-      enabled: False
-  lookup_time_days: 1 # How many days from now should script look at.
+      preferred_hours: [6, 8]  # inclusive: 6:00-8:59 (booked: 2 Dec 8:30, want earlier)
+  lookup_time_days: 14 # How many days from now should script look at.
+  daily_summary_hour: 8 # Quiet "still alive" Pushover summary on the first run after this hour (Warsaw time); null disables
   facilities_ids: []
   notification_provider: # console, console_async, slack, pushover, pushbullet, gi, telegram
     - pushover

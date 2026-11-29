@@ -14,6 +14,27 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: LuxMedSniperStateAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub '${LuxMedSniperStateBucket.Arn}/*'
+              # Without ListBucket a missing object returns 403 instead of 404
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt LuxMedSniperStateBucket.Arn
+
+  # Lambda's /tmp doesn't survive between invocations, so the sent-notifications DB is kept here
+  LuxMedSniperStateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
 
   LuxMedSniperLambdaFunction:
     Type: AWS::Lambda::Function
@@ -28,6 +49,7 @@ Resources:
         Variables:
           CONFIG_FILE: luxmed_sniper.yaml
           ACCOUNT_FILE: account.yaml
+          STATE_BUCKET: !Ref LuxMedSniperStateBucket
       Code:
         S3Bucket: !Ref LambdaCodeBucket
         S3Key: !Ref LambdaCodeKey

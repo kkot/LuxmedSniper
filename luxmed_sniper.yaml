@@ -24,7 +24,7 @@ luxmedsniper:
       enabled: True
       preferred_hours: [6, 8]  # inclusive: 6:00-8:59 (booked: 2 Dec 8:30, want earlier)
   lookup_time_days: 14 # How many days from now should script look at.
-  daily_summary_hour: 8 # Quiet "still alive" Pushover summary on the first run after this hour (Warsaw time); null disables
+  daily_summary_hour: 8 # "Still alive" Pushover summary on the first run after this hour (Warsaw time); null disables
   facilities_ids: []
   notification_provider: # console, console_async, slack, pushover, pushbullet, gi, telegram
     - pushover

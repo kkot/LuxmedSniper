@@ -36,7 +36,7 @@ misc:
 
 With pushover enabled you also get one alert when runs start failing (e.g. login errors) and one when they recover.
 
-You also get a quiet daily summary (first run after `daily_summary_hour`, default 8, Warsaw time) showing how many runs and
+You also get a daily summary (first run after `daily_summary_hour`, default 8, Warsaw time) showing how many runs and
 failures there were and, for each doctor locator, how many slots the last check saw, how many matched your filters, and the earliest one.
 If it stops arriving, the sniper isn't running. Set `daily_summary_hour: null` to turn it off.
 

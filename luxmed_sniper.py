@@ -587,7 +587,7 @@ class FailureAlerts:
 
 
 class DailySummary:
-    """A quiet Pushover message once a day (first run after `daily_summary_hour`, Warsaw time) proving the
+    """A Pushover message once a day (first run after `daily_summary_hour`, Warsaw time) proving the
     sniper is alive: how many runs and failures, and what each doctor locator saw. If it stops arriving,
     the sniper isn't running. Counters live in a JSON file next to notifydb, so they survive Lambda invocations."""
 
@@ -644,8 +644,7 @@ class DailySummary:
     def _send(self, data: dict[str, Any]) -> bool:
         title, message = self._message(data)
         try:
-            # Priority -1: shows up in the list without sound or vibration
-            send_pushover(self.pushover["api_token"], self.pushover["user_key"], title, message[:1000], priority=-1)
+            send_pushover(self.pushover["api_token"], self.pushover["user_key"], title, message[:1000])
         except Exception as e:
             logger.exception(f"Sending daily summary failed, reason: {e}")
             return False
